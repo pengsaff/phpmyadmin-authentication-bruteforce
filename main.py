@@ -94,14 +94,18 @@ async def bruteforce(users, passwords, url, max_threads=50, outfile="found.txt")
 		logger.info(f"Estimated time: {time_str}")
 		logger.info("-" * 50)
 		
+		total_tasks = total_combinations
+		progress_counter = 0
+		
 		# Create semaphore to limit concurrent tasks
 		semaphore = asyncio.Semaphore(max_threads)
 		
 		# Use httpx AsyncClient with connection pooling
 		limits = httpx.Limits(max_connections=max_threads, max_keepalive_connections=max_threads // 2)
 		async with httpx.AsyncClient(timeout=10.0, limits=limits) as client:
+			# Process in batches to avoid creating millions of task objects at once
+			batch_size = max_threads * 2
 			tasks = []
-			task_count = 0
 			
 			for user in users:
 				if stop_flag.is_set():
@@ -109,17 +113,23 @@ async def bruteforce(users, passwords, url, max_threads=50, outfile="found.txt")
 				for password in passwords:
 					if stop_flag.is_set():
 						break
+					
 					task = login(client, url, user, password, semaphore, outfile)
 					tasks.append(task)
-					task_count += 1
+					
+					# Process batch when it reaches batch_size
+					if len(tasks) >= batch_size:
+						await asyncio.gather(*tasks, return_exceptions=True)
+						tasks = []
+						if stop_flag.is_set():
+							break
+				
 				if stop_flag.is_set():
 					break
 			
-			total_tasks = task_count
-			progress_counter = 0
-			
-			# Run all tasks concurrently with semaphore limiting
-			await asyncio.gather(*tasks, return_exceptions=True)
+			# Process remaining tasks
+			if tasks and not stop_flag.is_set():
+				await asyncio.gather(*tasks, return_exceptions=True)
 			
 		print()  # New line after progress bar
 		logger.info("-" * 50)
